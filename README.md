@@ -205,6 +205,7 @@ Options:
 Returns a new Hyperbee that is an independent session on the current tree.
 It starts at the same root, but moving, writing to or closing it does not
 affect the tree it was made from. Closing it does not close the store.
+Sessions never auto update, use `move` or `update` to change the root.
 
 Options:
 

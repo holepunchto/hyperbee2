@@ -74,7 +74,7 @@ test('closing a session leaves the parent open', async function (t) {
   t.is(await get(db, 'b'), '2')
 })
 
-test('session of a reader follows appends until closed', async function (t) {
+test('session of a reader does not auto update', async function (t) {
   const db = await create(t)
   await put(db, 'a', '1')
 
@@ -83,20 +83,18 @@ test('session of a reader follows appends until closed', async function (t) {
   await reader.ready()
   await reader.core.update({ wait: true })
 
-  const before = reader.core.listenerCount('append')
-
   const s = reader.session()
   t.is(s.writable, false)
-  t.is(reader.core.listenerCount('append'), before + 1)
+  t.is(s.autoUpdate, false)
 
-  const updated = new Promise((resolve) => s.once('update', resolve))
+  const updated = new Promise((resolve) => reader.once('update', resolve))
   await put(db, 'b', '2')
   await updated
 
-  t.is(await get(s, 'b'), '2')
+  t.is(await get(reader, 'b'), '2')
+  t.is(await get(s, 'b'), null)
 
   await s.close()
-  t.is(reader.core.listenerCount('append'), before)
 })
 
 test('session of a snapshot stays pinned', async function (t) {
