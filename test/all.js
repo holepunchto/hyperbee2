@@ -25,6 +25,7 @@ async function runTests() {
   await import('./undo.js')
   await import('./session.js')
   await import('./streams.js')
+  await import('./import.js')
 
   test.resume()
 }
