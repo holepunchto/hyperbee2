@@ -148,6 +148,14 @@ class Hyperbee extends EventEmitter {
     return this._makeView(this.context, this.root, false, 0, timeout, wait)
   }
 
+  session({
+    writable = this.writable,
+    timeout = this.config.timeout,
+    wait = this.config.wait
+  } = {}) {
+    return this._makeView(this.context, this.root, writable, this.unbatch, timeout, wait)
+  }
+
   undo(n, { timeout = this.config.timeout, wait = this.config.wait } = {}) {
     return this._makeView(this.context, this.root, true, n, timeout, wait)
   }
