@@ -503,3 +503,103 @@ test('mappings - disabled by default, a reader ignores the mappings in the tree'
   t.alike((await on.cores({ local: false })).map(hex), [hex(copy.key)])
   await on.close()
 })
+
+test('mappings - a read past the end of a static core unmaps it', async function (t) {
+  const origin = new Corestore(await t.tmp())
+  t.teardown(() => origin.close())
+
+  const a = await source(origin, 50)
+  const length = a.core.length
+
+  // a static copy of a, taken before a grew
+  const copy = origin.get({
+    manifest: { version: 1, signers: [], prologue: { hash: await a.core.treeHash(), length } }
+  })
+  await copy.ready()
+  await copy.core.copyPrologue(a.core.state)
+
+  {
+    const batch = a.write()
+    for (let i = 50; i < 100; i++) batch.tryPut(key(i), value(i))
+    await batch.flush()
+  }
+
+  const w = openBee(origin.namespace('w'))
+  await w.ready()
+  w.move({ key: a.core.key, length: a.core.length })
+  {
+    const batch = w.write({ mappings: [{ from: a.core.key, to: copy.key }] })
+    batch.tryPut(key(100), value(100))
+    await batch.flush()
+  }
+  const wKey = w.context.local.key
+  await w.close()
+
+  const remote = new Corestore(await t.tmp())
+  t.teardown(() => remote.close())
+  const stop = replicateStores(origin, remote)
+
+  const reads = []
+  const trace = (core, seq) => reads.push(seq)
+
+  const reader = openBee(remote.session(), { key: wKey, writable: false, trace })
+  await reader.ready()
+  await reader.core.update({ wait: true })
+  await readAll(reader, 101, t, 'the whole tree is read')
+
+  t.ok(
+    reads.some((seq) => seq >= length),
+    'blocks past the static core were read'
+  )
+  t.alike(
+    (await reader.cores()).map(hex).sort(),
+    [hex(wKey), hex(a.core.key)].sort(),
+    'the mapping is gone, the original is read'
+  )
+  await reader.close()
+  await stop()
+
+  // a writer drops the mapping from its next checkpoint
+  const again = openBee(origin.namespace('w'))
+  await again.ready()
+  await readAll(again, 101, t, 'the writer reads the whole tree')
+  {
+    const batch = again.write()
+    batch.tryPut(key(101), value(101))
+    await batch.flush()
+  }
+  await again.close()
+
+  const fresh = openBee(origin.namespace('w'), { writable: false })
+  await fresh.ready()
+  t.is(fresh.context.mappings.known.size, 0, 'the mapping is not in the new checkpoint')
+  await readAll(fresh, 102, t, 'and the tree still reads')
+  await fresh.close()
+})
+
+test('mappings - a read that does not wait fails when the mapped core is missing', async function (t) {
+  const origin = new Corestore(await t.tmp())
+  t.teardown(() => origin.close())
+
+  const { w, mappings } = await setup(origin)
+  const wKey = w.context.local.key
+  await w.write({ mappings }).flush()
+  await w.close()
+
+  // the remote only has the writer
+  const remote = new Corestore(await t.tmp())
+  t.teardown(() => remote.close())
+  const stop = replicateStores(origin, remote)
+  {
+    const core = remote.get({ key: wKey })
+    await core.update({ wait: true })
+    await core.download({ start: 0, end: core.length }).done()
+    await core.close()
+  }
+  await stop()
+
+  const reader = openBee(remote.session(), { key: wKey, writable: false })
+  await reader.ready()
+  await t.exception(reader.get(key(0), { wait: false }), /BLOCK_NOT_AVAILABLE/)
+  await reader.close()
+})
