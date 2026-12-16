@@ -603,3 +603,41 @@ test('mappings - a read that does not wait fails when the mapped core is missing
   await t.exception(reader.get(key(0), { wait: false }), /BLOCK_NOT_AVAILABLE/)
   await reader.close()
 })
+
+test('mappings - a keyed checkout onto a mapped head unmaps past the static core', async function (t) {
+  const store = new Corestore(await t.tmp())
+  t.teardown(() => store.close())
+
+  const a = await source(store, 50)
+  const length = a.core.length
+
+  // a static copy of a, taken before a grew
+  const copy = store.get({
+    manifest: { version: 1, signers: [], prologue: { hash: await a.core.treeHash(), length } }
+  })
+  await copy.ready()
+  await copy.core.copyPrologue(a.core.state)
+
+  {
+    const batch = a.write()
+    for (let i = 50; i < 100; i++) batch.tryPut(key(i), value(i))
+    await batch.flush()
+  }
+
+  const w = openBee(store.namespace('w'))
+  await w.ready()
+  {
+    const batch = w.write({ mappings: [{ from: a.core.key, to: copy.key }] })
+    batch.tryPut(key(100), value(100))
+    await batch.flush()
+  }
+
+  // a keyed checkout resolves through the mapping, the copy becomes core index 0
+  const at = w.checkout({ key: a.core.key, length: a.core.length })
+  await readAll(at, 100, t, 'the checkout reads past the static core')
+  await at.close()
+
+  w.move({ key: a.core.key, length: a.core.length })
+  t.alike(w.head(), { length: a.core.length, key: a.core.key }, 'the head is on the original')
+  await w.close()
+})
