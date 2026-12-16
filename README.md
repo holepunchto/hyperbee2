@@ -248,6 +248,25 @@ Errors:
 
 - If the tree is not writable this will throw an Error
 
+#### `await db.import(source)`
+
+Copies the selected live version into this fresh, writable genesis Bee rooted
+in its assigned local core and using a core distinct from the source, keeping
+both Bees open. The destination and selected source must not share enabled core
+mappings. Callers need exclusive use of the destination Bee and its backing
+core until the promise settles: no writes, moves or closes while the import is
+pending. A source that has already selected a version, including a checkout on
+a core that is still opening, is captured immediately at `import()`; only a
+source with no selected version waits for ready before it is pinned. Only
+current key/value bytes are copied: no history, metadata or degree. A key that
+fits in a legacy block may exceed Hypercore's block size limit once encoded by
+the destination writer, even when imported alone; import rejects in that case.
+
+Batches use the normal writer (up to 1,024 entries or 1 MiB raw bytes, with a
+larger single entry alone). Import is not atomic: errors are rethrown unchanged
+and may leave partial progress, so discard the destination and retry into a
+fresh one.
+
 #### `db.createReadStream([options])`
 
 Returns a [streamx][streamx] Readable Stream. This is async iterable.
