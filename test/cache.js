@@ -4,7 +4,17 @@ const NodeCache = require('../lib/cache.js')
 const context = { getCore: (core) => ({ id: 'core' + core }) }
 
 function pointer(seq, offset = 0) {
-  return { context, core: 0, seq, offset, value: { seq }, prev: null, next: null, retained: 0 }
+  return {
+    context,
+    core: 0,
+    seq,
+    offset,
+    value: { seq },
+    prev: null,
+    next: null,
+    cacheId: null,
+    retained: 0
+  }
 }
 
 function ring(cache) {
@@ -121,6 +131,7 @@ test('cache - a node whose core was remapped is still removed cleanly', function
     value: { seq: 1 },
     prev: null,
     next: null,
+    cacheId: null,
     retained: 0
   }
 
