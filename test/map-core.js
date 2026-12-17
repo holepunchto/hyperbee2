@@ -641,3 +641,71 @@ test('mappings - a keyed checkout onto a mapped head unmaps past the static core
   t.alike(w.head(), { length: a.core.length, key: a.core.key }, 'the head is on the original')
   await w.close()
 })
+
+test('mappings - a table demand past a sealed copy unmaps it', async function (t) {
+  const store = new Corestore(await t.tmp())
+  t.teardown(() => store.close())
+
+  const wideKey = (i) => b4a.from('key/' + String(i).padStart(6, '0'))
+
+  // a lineage: each generation moves onto the previous head and adds keys,
+  // so the view tree spans a growing set of cores
+  let head = null
+  for (let g = 0; g < 8; g++) {
+    const bee = openBee(store.namespace('gen' + g))
+    await bee.ready()
+    if (head) bee.move({ ...head, writable: true })
+    const w = bee.write()
+    for (let i = g * 400; i < g * 400 + 400; i++) w.tryPut(wideKey(i), value(i))
+    await w.flush()
+    head = { key: bee.core.key, length: bee.core.length }
+    await bee.close()
+  }
+
+  // X: the mapped core — its table keeps growing after the seal point
+  const x = openBee(store.namespace('x'))
+  await x.ready()
+  x.move({ ...head, writable: true })
+  let sealLength = 0
+  for (let r = 0; r < 8; r++) {
+    const w = x.write()
+    for (let i = r * 400; i < r * 400 + 5; i++) w.tryPut(wideKey(i), value(9000 + i))
+    await w.flush()
+    if (r === 2) sealLength = x.core.length
+  }
+  const fullTable = x.context.cores.length
+
+  const copy = store.get({
+    manifest: {
+      version: 1,
+      signers: [],
+      prologue: { hash: await x.core.treeHash(sealLength), length: sealLength }
+    }
+  })
+  await copy.ready()
+  await copy.core.copyPrologue(x.core.state, { length: sealLength })
+  const xKey = x.core.key
+  await x.close()
+
+  const reader = openBee(store.session(), { key: xKey, writable: false })
+  await reader.ready()
+  reader.context.mappings.add([{ from: xKey, to: copy.key }])
+
+  // a checkout inside the seal pins its context to the copy
+  const at = reader.checkout({ key: xKey, length: sealLength })
+  const ctx = at.context
+  await ctx.update(at.config.options({}))
+  t.alike(ctx.core.key, copy.key, 'the context opened the copy')
+  t.ok(ctx.cores.length < fullTable, 'its table is frozen at the seal')
+
+  // a pointer from a newer block names a core the frozen table cannot know
+  await ctx.getContext(fullTable, at.config.options({}), null)
+  t.is(ctx.cores.length, fullTable, 'the table reaches past the seal')
+  t.alike(ctx.core.key, xKey, 'read from the original')
+  t.is(reader.context.mappings.known.size, 0, 'the mapping is gone')
+
+  const node = await at.get(wideKey(0))
+  t.ok(node && b4a.equals(node.value, value(9000)), 'the checkout still reads')
+  await at.close()
+  await reader.close()
+})
