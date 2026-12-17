@@ -108,3 +108,26 @@ test('cache - empty drops everything except pinned pointers', function (t) {
   cache.empty()
   t.is(cache.size, 0)
 })
+
+test('cache - a node whose core was remapped is still removed cleanly', function (t) {
+  const cache = new NodeCache(4)
+  let id = 'copy'
+  const swapping = { getCore: () => ({ id }) }
+  const a = {
+    context: swapping,
+    core: 0,
+    seq: 1,
+    offset: 0,
+    value: { seq: 1 },
+    prev: null,
+    next: null,
+    retained: 0
+  }
+
+  cache.bump(a)
+  id = 'original' // the context healed onto the original core
+
+  cache.remove(a)
+  t.is(cache.size, 0)
+  t.is(cache.byId.size, 0, 'no entry survives under the old id')
+})

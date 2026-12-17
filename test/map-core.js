@@ -709,3 +709,52 @@ test('mappings - a table demand past a sealed copy unmaps it', async function (t
   await at.close()
   await reader.close()
 })
+
+test('mappings - the node cache stays coherent across an unmap', async function (t) {
+  const store = new Corestore(await t.tmp())
+  t.teardown(() => store.close())
+
+  // a low degree so the tree has enough nodes to churn a small cache
+  const a = openBee(store.namespace('a'), { t: 4 })
+  await a.ready()
+  {
+    const batch = a.write()
+    for (let i = 0; i < 50; i++) batch.tryPut(key(i), value(i))
+    await batch.flush()
+  }
+  const length = a.core.length
+
+  const copy = store.get({
+    manifest: { version: 1, signers: [], prologue: { hash: await a.core.treeHash(), length } }
+  })
+  await copy.ready()
+  await copy.core.copyPrologue(a.core.state)
+
+  {
+    const batch = a.write()
+    for (let i = 50; i < 100; i++) batch.tryPut(key(i), value(i))
+    await batch.flush()
+  }
+
+  const w = openBee(store.namespace('w'), { maxCacheSize: 8, t: 4 })
+  await w.ready()
+  {
+    const batch = w.write({ mappings: [{ from: a.core.key, to: copy.key }] })
+    batch.tryPut(key(100), value(100))
+    await batch.flush()
+  }
+
+  // reads within the seal cache nodes under the copy, the read past it heals,
+  // re-reads churn the small cache over both epochs
+  const at = w.checkout({ key: a.core.key, length })
+  await readAll(at, 50, t, 'reads within the seal')
+  await at.close()
+
+  const after = w.checkout({ key: a.core.key, length: a.core.length })
+  await readAll(after, 100, t, 'reads across the heal')
+  await readAll(after, 100, t, 'and again')
+  await after.close()
+
+  t.is(w.cache.byId.size, w.cache.size, 'no entries stranded under old core ids')
+  await w.close()
+})
