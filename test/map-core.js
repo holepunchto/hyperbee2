@@ -603,3 +603,158 @@ test('mappings - a read that does not wait fails when the mapped core is missing
   await t.exception(reader.get(key(0), { wait: false }), /BLOCK_NOT_AVAILABLE/)
   await reader.close()
 })
+
+test('mappings - a keyed checkout onto a mapped head unmaps past the static core', async function (t) {
+  const store = new Corestore(await t.tmp())
+  t.teardown(() => store.close())
+
+  const a = await source(store, 50)
+  const length = a.core.length
+
+  // a static copy of a, taken before a grew
+  const copy = store.get({
+    manifest: { version: 1, signers: [], prologue: { hash: await a.core.treeHash(), length } }
+  })
+  await copy.ready()
+  await copy.core.copyPrologue(a.core.state)
+
+  {
+    const batch = a.write()
+    for (let i = 50; i < 100; i++) batch.tryPut(key(i), value(i))
+    await batch.flush()
+  }
+
+  const w = openBee(store.namespace('w'))
+  await w.ready()
+  {
+    const batch = w.write({ mappings: [{ from: a.core.key, to: copy.key }] })
+    batch.tryPut(key(100), value(100))
+    await batch.flush()
+  }
+
+  // a keyed checkout resolves through the mapping, the copy becomes core index 0
+  const at = w.checkout({ key: a.core.key, length: a.core.length })
+  await readAll(at, 100, t, 'the checkout reads past the static core')
+  await at.close()
+
+  w.move({ key: a.core.key, length: a.core.length })
+  t.alike(w.head(), { length: a.core.length, key: a.core.key }, 'the head is on the original')
+  await w.close()
+})
+
+test('mappings - a table demand past a sealed copy unmaps it', async function (t) {
+  const store = new Corestore(await t.tmp())
+  t.teardown(() => store.close())
+
+  const wideKey = (i) => b4a.from('key/' + String(i).padStart(6, '0'))
+
+  // a lineage: each generation moves onto the previous head and adds keys,
+  // so the view tree spans a growing set of cores
+  let head = null
+  for (let g = 0; g < 8; g++) {
+    const bee = openBee(store.namespace('gen' + g))
+    await bee.ready()
+    if (head) bee.move({ ...head, writable: true })
+    const w = bee.write()
+    for (let i = g * 400; i < g * 400 + 400; i++) w.tryPut(wideKey(i), value(i))
+    await w.flush()
+    head = { key: bee.core.key, length: bee.core.length }
+    await bee.close()
+  }
+
+  // X: the mapped core — its table keeps growing after the seal point
+  const x = openBee(store.namespace('x'))
+  await x.ready()
+  x.move({ ...head, writable: true })
+  let sealLength = 0
+  for (let r = 0; r < 8; r++) {
+    const w = x.write()
+    for (let i = r * 400; i < r * 400 + 5; i++) w.tryPut(wideKey(i), value(9000 + i))
+    await w.flush()
+    if (r === 2) sealLength = x.core.length
+  }
+  const fullTable = x.context.cores.length
+
+  const copy = store.get({
+    manifest: {
+      version: 1,
+      signers: [],
+      prologue: { hash: await x.core.treeHash(sealLength), length: sealLength }
+    }
+  })
+  await copy.ready()
+  await copy.core.copyPrologue(x.core.state, { length: sealLength })
+  const xKey = x.core.key
+  await x.close()
+
+  const reader = openBee(store.session(), { key: xKey, writable: false })
+  await reader.ready()
+  reader.context.mappings.add([{ from: xKey, to: copy.key }])
+
+  // a checkout inside the seal pins its context to the copy
+  const at = reader.checkout({ key: xKey, length: sealLength })
+  const ctx = at.context
+  await ctx.update(at.config.options({}))
+  t.alike(ctx.core.key, copy.key, 'the context opened the copy')
+  t.ok(ctx.cores.length < fullTable, 'its table is frozen at the seal')
+
+  // a pointer from a newer block names a core the frozen table cannot know
+  await ctx.getContext(fullTable, at.config.options({}), null)
+  t.is(ctx.cores.length, fullTable, 'the table reaches past the seal')
+  t.alike(ctx.core.key, xKey, 'read from the original')
+  t.is(reader.context.mappings.known.size, 0, 'the mapping is gone')
+
+  const node = await at.get(wideKey(0))
+  t.ok(node && b4a.equals(node.value, value(9000)), 'the checkout still reads')
+  await at.close()
+  await reader.close()
+})
+
+test('mappings - the node cache stays coherent across an unmap', async function (t) {
+  const store = new Corestore(await t.tmp())
+  t.teardown(() => store.close())
+
+  // a low degree so the tree has enough nodes to churn a small cache
+  const a = openBee(store.namespace('a'), { t: 4 })
+  await a.ready()
+  {
+    const batch = a.write()
+    for (let i = 0; i < 50; i++) batch.tryPut(key(i), value(i))
+    await batch.flush()
+  }
+  const length = a.core.length
+
+  const copy = store.get({
+    manifest: { version: 1, signers: [], prologue: { hash: await a.core.treeHash(), length } }
+  })
+  await copy.ready()
+  await copy.core.copyPrologue(a.core.state)
+
+  {
+    const batch = a.write()
+    for (let i = 50; i < 100; i++) batch.tryPut(key(i), value(i))
+    await batch.flush()
+  }
+
+  const w = openBee(store.namespace('w'), { maxCacheSize: 8, t: 4 })
+  await w.ready()
+  {
+    const batch = w.write({ mappings: [{ from: a.core.key, to: copy.key }] })
+    batch.tryPut(key(100), value(100))
+    await batch.flush()
+  }
+
+  // reads within the seal cache nodes under the copy, the read past it heals,
+  // re-reads churn the small cache over both epochs
+  const at = w.checkout({ key: a.core.key, length })
+  await readAll(at, 50, t, 'reads within the seal')
+  await at.close()
+
+  const after = w.checkout({ key: a.core.key, length: a.core.length })
+  await readAll(after, 100, t, 'reads across the heal')
+  await readAll(after, 100, t, 'and again')
+  await after.close()
+
+  t.is(w.cache.byId.size, w.cache.size, 'no entries stranded under old core ids')
+  await w.close()
+})
