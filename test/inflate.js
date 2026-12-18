@@ -129,6 +129,33 @@ test('inflate does not return null when the cache evicts the node it just read',
   t.alike(hit.value, entries[50].value, 'get walked down to a leaf')
 })
 
+test('slots pointing at the same block share one decode', async function (t) {
+  const db = await create(t, { t: 4, maxCacheSize: 0 })
+
+  // interleaved batches, so the root points at keys spread over the earlier blocks
+  for (let b = 0; b < 4; b++) {
+    const w = db.write()
+    for (let i = b; i < 40; i += 4) w.tryPut(entriesKey(i), b4a.from('v' + i))
+    await w.flush()
+  }
+
+  const root = await db.bootstrap(db.config)
+  const inflating = db.inflate(root, db.config)
+  const inflation = root.inflating
+  await inflating
+
+  const blocks = []
+  for (const slot of inflation.keys) {
+    if (slot === undefined) continue
+    if (slot.entries === undefined) blocks.push(slot)
+    else blocks.push(slot.block, ...slot.entries.filter((blk) => blk !== undefined))
+  }
+
+  const seqs = new Set(blocks.map((blk) => blk.seq))
+  t.ok(blocks.length > seqs.size, 'slots point at the same block')
+  t.is(new Set(blocks).size, seqs.size, 'each block decoded once')
+})
+
 async function createRemote(t) {
   const db = await create(t, { t: 4 })
   const entries = []
