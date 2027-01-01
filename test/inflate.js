@@ -1,6 +1,6 @@
 const test = require('brittle')
 const b4a = require('b4a')
-const { create, replicate } = require('./helpers')
+const { create, createMultiple, replicate } = require('./helpers')
 
 test('destroying one stream does not cancel an inflation shared with another', async function (t) {
   const { db, reader, entries } = await createRemote(t)
@@ -127,6 +127,24 @@ test('inflate does not return null when the cache evicts the node it just read',
 
   const hit = await db.get(entries[50].key)
   t.alike(hit.value, entries[50].value, 'get walked down to a leaf')
+})
+
+test('a key in a linked cohort is read from its originating core', async function (t) {
+  const [a, b] = await createMultiple(t, 2)
+
+  // deltaMax: 0 forces A's put into a cohort that B links to
+  const wa = a.write({ deltaMax: 0 })
+  wa.tryPut(b4a.from('a'), b4a.from('va'))
+  await wa.flush()
+
+  const wb = b.write(a.head())
+  wb.tryPut(b4a.from('b'), b4a.from('vb'))
+  await wb.flush()
+
+  b.cache.empty()
+  const node = await b.get(b4a.from('a'))
+  t.alike(node?.value, b4a.from('va'))
+  t.alike(node?.core.key, a.core.key)
 })
 
 async function createRemote(t) {
